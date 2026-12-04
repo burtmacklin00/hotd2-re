@@ -86,28 +86,16 @@ void World::Impl::InputFrame() {
     // 0x0040D590 -> 0x0040D6C0: buttons 0x009C9034 (P1 bits 0..11, P2 << 16) and 0x0040D850 edges
     held = (in[0].held & 0xFFF) | ((in[1].held & 0xFFF) << 16);
     pressed = (in[0].pressed & 0xFFF) | ((in[1].pressed & 0xFFF) << 16);
-    // -> Game_UpdateShots 0x0040CE70 (Input_LatchShots 0x0041EB30: the last slot that fired / shot off screen)
-    int latched = -1;
+    // -> Game_UpdateShots 0x0040CE70. The original (Input_LatchShots 0x0041EB30) latches only the last slot that fired
+    // or shot off screen, so when both players pulled the trigger within the same 1/60 s frame Player 1's shot was
+    // lost. Light Gun Edition: every slot that fired keeps its shot.
     for (int p = 0; p < 2; ++p) {
-        if (in[p].kind != 1) continue;
-        if (in[p].offscreen) {
-            devicePos[p][0] = devicePos[p][1] = 0xFFFF;
-            latched = p;
-        } else if (in[p].fired) {
-            latched = p;
-        }
-    }
-    auto setShot = [&](int p) {
         ShotIn& s = shotIn[p];
+        if (in[p].kind == 1 && in[p].offscreen) devicePos[p][0] = devicePos[p][1] = 0xFFFF;
+        if (in[p].kind == 1 && (in[p].fired || in[p].offscreen)) s.fired = 1;
         s.on = !(devicePos[p][0] == 0xFFFF && devicePos[p][1] == 0xFFFF);
         s.x = static_cast<int16_t>(devicePos[p][0]);
         s.y = static_cast<int16_t>(devicePos[p][1]);
-    };
-    if (latched == -1) {
-        for (int p = 0; p < 2; ++p) setShot(p);
-    } else {
-        shotIn[latched].fired = 1;
-        setShot(latched);
     }
     // mode 6: players in the continue state also "fire" with the continue button (mask 0x009C9F68 & 0x009C903C;
     // not driven here)
