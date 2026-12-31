@@ -19,6 +19,11 @@ on:
         type: string
         required: false
         default: ''
+      test_draft:
+        description: 'Also attach the package to a private draft release (test builds only; drafts are never public)'
+        type: boolean
+        required: false
+        default: false
   workflow_call:
     inputs:
       ref:
@@ -162,6 +167,18 @@ jobs:
         with:
           name: hotd2re-outputs-package
           path: package/
+
+      - name: Private test draft
+        if: inputs.test_draft && !inputs.release_tag
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A draft release is visible only to the repo's owner and collaborators: it lets a test build be fetched
+          # through the releases API without publishing anything. Delete it after testing.
+          $tag = "test-${{ github.run_id }}"
+          gh release create $tag hotd2re-outputs-package.zip --draft --target (git rev-parse HEAD) --title "TEST BUILD (draft, not public) $tag" --notes "Private test build."
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/outputs-') || inputs.release_tag

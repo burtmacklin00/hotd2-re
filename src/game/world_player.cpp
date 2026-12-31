@@ -160,22 +160,31 @@ void World::Impl::PauseFrame() {
     bool toggle = false;
     if (one == paused && two == paused) {  // 0x0040E9C0
         if (!paused) {
+            const uint32_t pauseButtons = cfg.portFeatures ? pressed & (kPortPauseButton | (kPortPauseButton << 16)) : 0;
+            const bool continuing = subState >= 2 && subState <= 4 &&
+                                    (player[0].state == 4 || player[1].state == 4);
+            if (gameMode == 6 && continuing && pauseButtons) {
+                pausePlayer = (pauseButtons & kPortPauseButton) ? 0 : 1;
+                toggle = true;
+            }
             const bool typingGameplayPause=cfg.portTyping && !TypingDrillGameActive(*this) && !typingResultsActive && !stageResults.shown;
+            const bool startPauses = !(HordeActive(*this) && (flags5900 & 0x20));  // Start is Ready in the shop
             // 0x0040EAB0: game mode 6, sub-state 2, 0x009A5900 & 0x1C == 0
             if (gameMode == 6 && subState == 2 && ((flags5900 & 0x1C) == 0 || typingGameplayPause)) {
                 // Escape must also pause a typing intro before its automatic
                 // player join, or while a story card hides the shooting HUD.
-                if ((pressed & 8) && (player[0].state == 5 || typingGameplayPause)) {
+                if (((startPauses && (pressed & 8)) || (pauseButtons & kPortPauseButton)) && (player[0].state == 5 || typingGameplayPause)) {
                     pausePlayer = 0;
                     toggle = true;
-                } else if ((pressed & 0x80000) && player[1].state == 5) {
+                } else if (((startPauses && (pressed & 0x80000)) || (pauseButtons & (kPortPauseButton << 16))) && player[1].state == 5) {
                     pausePlayer = 1;
                     toggle = true;
                 }
                 // a gun device lost (0x009CA100 / 0x009CA104 vs 0x009C6FF8 / 0x009C6FFC) also pauses: not modelled
             }
         } else {
-            toggle = (pausePlayer == 0 && (pressed & 8)) || (pausePlayer == 1 && (pressed & 0x80000));
+            const uint32_t resume = 8 | (cfg.portFeatures ? kPortPauseButton : 0);
+            toggle = (pressed & (resume << (pausePlayer * 16))) != 0;
         }
     }
     if (toggle) {
@@ -218,7 +227,7 @@ int World::Impl::CreditOf(int) const { return cfg.credits; }  // 0x00406780 (sha
 
 // 0x00406ED0 (0x00406F00): free play, or enough credits to start or continue
 bool World::Impl::CanContinue() const {
-    if (cfg.portFeatures && !cfg.portNetworkRoom && cfg.gameType == 3) return false;
+    if (cfg.portFeatures && !cfg.portNetworkRoom && !front.sceneSelect && cfg.gameType == 3) return false;
     if (cfg.freePlay) return true;
     return !(cfg.credits < cfg.coinsStart && cfg.credits < cfg.coinsContinue);
 }
@@ -227,7 +236,9 @@ bool World::Impl::CanContinue() const {
 bool World::Impl::UseCredit(int p, bool cont) {
     // mode 4: only in the frame the mode select confirmed a game (0x009A21C0, world_front.cpp)
     if (gameMode != 6 && !(gameMode == 4 && front.menuConfirmed)) return false;
-    if (cfg.portFeatures && !cfg.portNetworkRoom && modes &&
+    // Scene Select borrows the boss selection stage (type 3), but uses
+    // Arcade credits. Never record or consume a Boss Mode entry there.
+    if (cfg.portFeatures && !cfg.portNetworkRoom && modes && !front.sceneSelect &&
         (gameMode == 4 ? front.gameType : cfg.gameType) == 3) {
         // The original's single shared credit lets the first player consume
         // the second player's entry. Reserve one start each, without granting
@@ -487,7 +498,7 @@ void World::Impl::PlayerInit(Task& t, int row) {
     const uint32_t r = kRowTable + 0x18 * static_cast<uint32_t>(row);
     const uint32_t flags = exe.U32(r);
     const int gt = runner ? runner->cfg.gameType : 0;
-    if (gt == 3 && modes && cfg.portFeatures && !cfg.portNetworkRoom)
+    if (gt == 3 && modes && cfg.portFeatures && !cfg.portNetworkRoom && !front.sceneSelect)
         modes->bossJoinedPlayers |= static_cast<uint8_t>(1u << p);
     if ((flags & 1) || (1 < gt && gt < 4)) {  // game types 0 / 1 by the row (types 2 / 3 always)
         P.lives = static_cast<int16_t>(cfg.livesSetting);
@@ -965,7 +976,7 @@ void World::Impl::PlayerTrigger(Task& t) {
             }
             P.pending = 1;  // 0x009A5C78 + p * 0x130
             P.firedThisFrame = true;
-            if (gameMode == 6 && demoFlag != 1) feedback.shot[p] = true;
+            if (gameMode == 6 && demoFlag != 1) feedback.Shot(p, P.ammo);
             if (GlobalInt(0x009A5C48, 0) == 0) ++P.shots;
             P.ray = MakeShotRay(P.aim[0], P.aim[1], focal);  // Shot_BuildRay 0x00406110
             {  // Shot_SpawnTracer 0x00416F70 (weapon 0: no 0x009CA08C == 1 extras)
@@ -1009,6 +1020,7 @@ void World::Impl::PlayerReload(int p) {
     const int mag = runner->cfg.gameType == 1 || HordeActive(*this) ? ItemMagazine(*this, p) : -1;  // game type 1: the item magazine
     player[p].ammo = static_cast<int16_t>(mag != -1 ? mag : 6);
     player[p].empty = 0;
+    if (gameMode == 6 && demoFlag != 1) feedback.reload[p] = true;
     if (canShoot != 0) Sound(0x3E16A9);
 }
 
@@ -1263,6 +1275,7 @@ void World::Impl::FillHud() {
     hud.randomizerHash = RandomizerHash(*this);
     hud.prototype = (prototype != nullptr) && gameMode == 6;
     hud.gameOverTimer = goTimer;
+    hud.freePlay = cfg.freePlay;
     hud.credits = cfg.credits;
     hud.effects = hudEffects;
     hud.sprites = hudSprites;
